@@ -39,7 +39,7 @@ Bootstrap runs on a blocking thread. Every `lpstat` call sets `LC_ALL=C` and `LA
 
 The destination list and the printer list can both fail. If nothing was parsed, the error is `QueueError::ListFailed`.
 
-Other `lpstat` calls can fail on their own. When printers were parsed but the job list failed at bootstrap, the queue keeps the printers and sets `job_list_trust` to `JobListTrust::Degraded`. The popup shows the `BootstrapWarning::JobsUnavailable` notice above the list when trust is degraded, similar to a queue error but without clearing the printers. Notifier events do not change trust; they can still upsert individual jobs while trust stays degraded. A full bootstrap after `ServerStarted` or `ServerRestarted` reapplies bootstrap status from a fresh `lpstat` pass. While trust is degraded, the app runs `lpstat -W not-completed -o` when the popup opens and again on a 2 second debounce after job-related notifier events, parses successful output, merges jobs into the in-memory queue the same way bootstrap does, then sets `JobListTrust::Full`. A failed probe leaves trust degraded. `QueueError::NoClient` and `ListFailed` are unchanged.
+Other `lpstat` calls can fail on their own. When printers were parsed but the job list failed at bootstrap, the queue keeps the printers and `apply_bootstrap_status` sets `job_list_trust` to `JobListTrust::Degraded`. The popup shows the `BootstrapWarning::JobsUnavailable` notice above the list when trust is degraded, similar to a queue error but without clearing the printers. Notifier events do not change trust; they can still upsert individual jobs while trust stays degraded. A full bootstrap after `ServerStarted` or `ServerRestarted` reapplies bootstrap status from a fresh `lpstat` pass. While trust is degraded, the app runs a stamped probe when the popup opens and again on a 2 second debounce after job-related notifier events: `lpstat -W not-completed -o` plus `lpstat -l -p` for printing-job promotion. The probe merges only missing job ids (notifier-provided name and state are kept), promotes the active job to `JOB_STATE_PROCESSING` when the printer line reports it, then sets `JobListTrust::Full`. A failed probe or a stale probe generation leaves trust unchanged; job signals and bootstrap snapshots bump the generation so an in-flight probe cannot apply after the queue moved on. `QueueError::NoClient` and `ListFailed` are unchanged.
 
 Job titles are empty after bootstrap. The popup shows them as unknown until a job signal supplies a name.
 
@@ -60,7 +60,7 @@ A dropped connection waits 5 seconds, then connects again.
 - Printer signals insert, update, or delete one printer. When installed queues were loaded at bootstrap, temporary DNS-SD destinations stay hidden on live events too; `PrinterAdded` refreshes the installed queue list from `lpstat -p`.
 - Job signals insert, update, or remove one job. Jobs that name a filtered destination are attached to the matching installed queue when device URIs share identity; otherwise no extra printer row is created. State `JOB_STATE_CANCELED` (7) or higher removes the job.
 
-While `job_list_trust` is `Degraded`, job notifier events schedule a debounced trust revalidation (2 seconds, coalesced). Opening the popup triggers an immediate revalidation. Neither path runs a full bootstrap; both call `query_jobs_lpstat` and `try_restore_job_list_trust`, which merge parsed job lines then flip trust to `Full` on success.
+While `job_list_trust` is `Degraded`, job notifier events invalidate any in-flight probe, then schedule a debounced trust revalidation (2 seconds, coalesced). Opening the popup triggers an immediate revalidation. Neither path runs a full bootstrap; both stamp a generation, call `query_job_trust_restore_inputs`, and apply `try_restore_job_list_trust` only when the generation still matches.
 
 ```mermaid
 sequenceDiagram
@@ -87,7 +87,7 @@ sequenceDiagram
 
 `Queue` is an `IndexMap` of printers, plus an optional error and `job_list_trust` (`Full` or `Degraded`). The map key is the CUPS printer name. Each `Printer` has an `IndexMap` of jobs keyed by job id. Map order is the order in the popup.
 
-`JobListTrust::Degraded` means bootstrap or a later probe could not load the full job list, but printer rows may still be usable. `panel_status` treats an empty job map as unreliable while degraded (printing icon and jobs-unavailable tooltip when the printer state implies activity). `JobListTrust::Full` means job counts and the popup list reflect the merged in-memory maps. The popup shows `BootstrapWarning::JobsUnavailable` only while trust is `Degraded`.
+`JobListTrust::Degraded` is set when bootstrap could not load the full job list (`apply_bootstrap_status`); failed restore probes do not flip it. Printer rows may still be usable. `JobListTrust::Full` means job counts and the popup list reflect the merged in-memory maps. The popup shows `BootstrapWarning::JobsUnavailable` only while trust is `Degraded`.
 
 Display names replace `_` with a space. Command ids use `{printer}-{job id}`. The printer URI stays empty until a notifier signal sets it.
 
@@ -97,7 +97,7 @@ Warnings come from IPP (Internet Printing Protocol) `printer-state-reasons`. `st
 
 `panel_status` chooses one icon and one tooltip for the whole queue.
 
-A stopped printer sets the icon and the tooltip. The tooltip names the first stopped printer in queue order. Otherwise the icon follows the strongest remaining state: an error reason, then a warning (including a printer that is not accepting jobs when no IPP reason matches), then jobs, then idle. When trust is `Degraded` and every printer reports zero jobs, the panel uses the jobs-unavailable tooltip even if a printer is processing, because the job map may be incomplete until restore merges `lpstat` output.
+A stopped printer sets the icon and the tooltip. The tooltip names the first stopped printer in queue order. Otherwise the icon follows the strongest remaining state: an error reason, then a warning (including a printer that is not accepting jobs when no IPP reason matches), then jobs, then idle. When trust is `Degraded`, every printer reports zero jobs, no stopped printer or IPP warning takes priority, and a printer is processing, `panel_status` uses the jobs-unavailable tooltip because the job map may be incomplete until restore merges `lpstat` output.
 
 The button draws the count next to the icon when `job_count` is greater than zero. The count is the sum of jobs on every printer.
 

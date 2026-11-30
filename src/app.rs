@@ -29,6 +29,7 @@ pub struct AppModel {
     tools: Tools,
     pending: Option<Pending>,
     job_trust_revalidate_pending: bool,
+    job_trust_probe_generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +77,10 @@ pub enum Message {
     },
     PropertiesOpened,
     RevalidateJobListTrust,
-    JobListTrustProbe(Option<String>),
+    JobListTrustProbe {
+        generation: u64,
+        inputs: cups::JobTrustRestoreInputs,
+    },
 }
 
 impl cosmic::Application for AppModel {
@@ -109,6 +113,7 @@ impl cosmic::Application for AppModel {
             },
             pending: None,
             job_trust_revalidate_pending: false,
+            job_trust_probe_generation: 0,
         };
         (
             app,
@@ -222,33 +227,43 @@ impl cosmic::Application for AppModel {
                 self.config.show_icon = ShowIcon::from_index(index);
                 config::save(&self.config);
             }
-            Message::Snapshot(queue) => self.queue = queue,
+            Message::Snapshot(queue) => {
+                self.queue = queue;
+                self.invalidate_job_trust_probe();
+            }
             Message::Cups(signal) => {
                 let schedule_revalidate =
                     job_signal(&signal) && self.queue.job_list_trust == JobListTrust::Degraded;
                 if self.queue.handle_signal(signal) == ApplyResult::Reset {
+                    self.invalidate_job_trust_probe();
                     return cosmic::task::future(async {
                         Message::Snapshot(cups::bootstrap().await)
                     });
                 }
                 if schedule_revalidate {
+                    self.invalidate_job_trust_probe();
                     return self.schedule_debounced_job_trust_revalidation();
                 }
             }
             Message::RevalidateJobListTrust => {
-                self.job_trust_revalidate_pending = false;
                 if self.queue.job_list_trust != JobListTrust::Degraded {
+                    self.job_trust_revalidate_pending = false;
                     return Task::none();
                 }
-                return cosmic::task::future(async {
-                    let jobs_output = tokio::task::spawn_blocking(cups::query_jobs_lpstat)
+                let generation = self.stamp_job_trust_probe();
+                self.job_trust_revalidate_pending = false;
+                return cosmic::task::future(async move {
+                    let inputs = tokio::task::spawn_blocking(cups::query_job_trust_restore_inputs)
                         .await
-                        .unwrap_or(None);
-                    Message::JobListTrustProbe(jobs_output)
+                        .unwrap_or(cups::JobTrustRestoreInputs {
+                            jobs: None,
+                            printers: None,
+                        });
+                    Message::JobListTrustProbe { generation, inputs }
                 });
             }
-            Message::JobListTrustProbe(jobs_output) => {
-                cups::try_restore_job_list_trust(&mut self.queue, jobs_output.as_deref());
+            Message::JobListTrustProbe { generation, inputs } => {
+                return self.apply_job_list_trust_probe(generation, inputs);
             }
             Message::Tools(tools) => self.tools = tools,
             Message::OpenPrinterSettings(printer) => {
@@ -312,6 +327,31 @@ impl cosmic::Application for AppModel {
 }
 
 impl AppModel {
+    fn stamp_job_trust_probe(&mut self) -> u64 {
+        self.job_trust_probe_generation += 1;
+        self.job_trust_probe_generation
+    }
+
+    fn invalidate_job_trust_probe(&mut self) {
+        self.job_trust_probe_generation += 1;
+    }
+
+    fn apply_job_list_trust_probe(
+        &mut self,
+        generation: u64,
+        inputs: cups::JobTrustRestoreInputs,
+    ) -> Task<cosmic::Action<Message>> {
+        let degraded = self.queue.job_list_trust == JobListTrust::Degraded;
+        if !job_trust_probe_apply_allowed(generation, self.job_trust_probe_generation, degraded) {
+            if degraded {
+                return self.schedule_debounced_job_trust_revalidation();
+            }
+            return Task::none();
+        }
+        cups::try_restore_job_list_trust(&mut self.queue, &inputs);
+        Task::none()
+    }
+
     fn panel_status(&self) -> PanelStatus {
         let inputs = self
             .queue
@@ -745,6 +785,15 @@ fn job_signal(signal: &CupsSignal) -> bool {
     )
 }
 
+#[must_use]
+fn job_trust_probe_apply_allowed(
+    stamped_generation: u64,
+    current_generation: u64,
+    degraded: bool,
+) -> bool {
+    stamped_generation == current_generation && degraded
+}
+
 fn cups_subscription() -> Subscription<Message> {
     Subscription::run(cups_stream)
 }
@@ -779,13 +828,20 @@ mod tests {
 
     use super::{
         CancelAllOutcome, Pending, cancel_all_jobs, cancel_all_report_lines,
-        clear_pending_on_popup_closed,
+        clear_pending_on_popup_closed, job_trust_probe_apply_allowed,
     };
 
     static INIT_I18N: Once = Once::new();
 
     fn init_i18n() {
         INIT_I18N.call_once(|| i18n::init(&[]));
+    }
+
+    #[test]
+    fn stale_job_trust_probe_generation_is_discarded() {
+        assert!(!job_trust_probe_apply_allowed(1, 2, true));
+        assert!(job_trust_probe_apply_allowed(2, 2, true));
+        assert!(!job_trust_probe_apply_allowed(2, 2, false));
     }
 
     #[test]
