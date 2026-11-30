@@ -578,25 +578,115 @@ fn apply_bootstrap_status(
     }
 }
 
-/// While trust is degraded, a successful jobs `lpstat` restores full trust without re-bootstrap.
-pub fn try_restore_job_list_trust(queue: &mut Queue, jobs_available: bool) {
+/// While trust is degraded, a successful jobs `lpstat` parses its output and merges jobs before
+/// restoring full trust, without a full bootstrap.
+/// Inputs for a trust-restore probe: successful jobs text and optional printer status text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobTrustRestoreInputs {
+    pub jobs: Option<String>,
+    pub printers: Option<String>,
+}
+
+pub fn try_restore_job_list_trust(queue: &mut Queue, inputs: &JobTrustRestoreInputs) {
     if queue.job_list_trust != JobListTrust::Degraded {
         return;
     }
     if queue.error.is_some() || queue.printers.is_empty() {
         return;
     }
-    if jobs_available {
-        queue.job_list_trust = JobListTrust::Full;
+    let Some(jobs) = inputs.jobs.as_deref() else {
+        return;
+    };
+    let bootstrap_uris: IndexMap<String, String> = queue
+        .printers
+        .iter()
+        .filter(|(_, printer)| !printer.uri.is_empty())
+        .map(|(name, printer)| (name.clone(), printer.uri.clone()))
+        .collect();
+    merge_jobs_from_lpstat(queue, jobs, &bootstrap_uris, true);
+    if let Some(printers) = inputs.printers.as_deref() {
+        promote_printing_jobs_from_lpstat(queue, printers);
+    }
+    queue.job_list_trust = JobListTrust::Full;
+}
+
+/// Runs the `lpstat` calls needed to restore job-list trust.
+pub fn query_job_trust_restore_inputs() -> JobTrustRestoreInputs {
+    JobTrustRestoreInputs {
+        jobs: query_jobs_lpstat(),
+        printers: query_printers_lpstat(),
     }
 }
 
-pub fn jobs_lpstat_succeeds() -> bool {
-    let jobs = run_command("lpstat", &["-W", "not-completed", "-o"]);
-    if let CommandResult::Failed(ref error) = jobs {
-        eprintln!("cosmic-printers: {error}");
+/// Runs `lpstat -W not-completed -o`. Returns job listing text on success.
+pub fn query_jobs_lpstat() -> Option<String> {
+    match run_command("lpstat", &["-W", "not-completed", "-o"]) {
+        CommandResult::Ok(text) => Some(text),
+        CommandResult::Failed(error) => {
+            eprintln!("cosmic-printers: {error}");
+            None
+        }
+        CommandResult::Missing => None,
     }
-    matches!(jobs, CommandResult::Ok(_))
+}
+
+fn query_printers_lpstat() -> Option<String> {
+    match run_command("lpstat", &["-l", "-p"]) {
+        CommandResult::Ok(text) => Some(text),
+        CommandResult::Failed(error) => {
+            eprintln!("cosmic-printers: {error}");
+            None
+        }
+        CommandResult::Missing => None,
+    }
+}
+
+/// When `preserve_existing` is true (trust restore), jobs already in the map keep name and state.
+fn merge_jobs_from_lpstat(
+    queue: &mut Queue,
+    jobs: &str,
+    bootstrap_uris: &IndexMap<String, String>,
+    preserve_existing: bool,
+) {
+    for job in parse_job_lines(jobs) {
+        let Some(printer_name) = queue.resolve_job_printer(&job.printer, "", bootstrap_uris) else {
+            continue;
+        };
+        let printer = queue
+            .printers
+            .entry(printer_name.clone())
+            .or_insert_with(|| Printer::new(&printer_name));
+        if preserve_existing && printer.jobs.contains_key(&job.id) {
+            continue;
+        }
+        printer.jobs.insert(
+            job.id,
+            Job {
+                id: job.id,
+                name: String::new(),
+                state: JOB_STATE_PENDING,
+                created_display: job.created_display,
+            },
+        );
+    }
+}
+
+fn promote_printing_jobs_from_lpstat(queue: &mut Queue, printers: &str) {
+    for line in printers.lines() {
+        let Some(parsed) = parse_printer_line(line) else {
+            continue;
+        };
+        let Some(job_id) = parsed.printing_job else {
+            continue;
+        };
+        if let Some(job) = queue
+            .printers
+            .get_mut(&parsed.name)
+            .and_then(|printer| printer.jobs.get_mut(&job_id))
+        {
+            job.state = JOB_STATE_PROCESSING;
+        }
+    }
 }
 
 fn command_text(result: &CommandResult) -> &str {
@@ -662,24 +752,7 @@ fn queue_from_outputs(destinations: &str, printers: &str, jobs: &str, devices: &
         }
     }
 
-    for job in parse_job_lines(jobs) {
-        let Some(printer_name) = queue.resolve_job_printer(&job.printer, "", &uris) else {
-            continue;
-        };
-        let printer = queue
-            .printers
-            .entry(printer_name.clone())
-            .or_insert_with(|| Printer::new(&printer_name));
-        printer.jobs.insert(
-            job.id,
-            Job {
-                id: job.id,
-                name: String::new(),
-                state: JOB_STATE_PENDING,
-                created_display: job.created_display,
-            },
-        );
-    }
+    merge_jobs_from_lpstat(&mut queue, jobs, &uris, false);
     for (name, job_id) in printing_jobs {
         if let Some(job) = queue
             .printers
@@ -1118,10 +1191,10 @@ fn decode_job_removed(message: &zbus::Message) -> Option<CupsSignal> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApplyResult, CommandResult, CupsSignal, Job, JobListTrust, Queue, apply_bootstrap_status,
-        device_identities, parse_alerts_line, parse_destination_list, parse_device_uri_map,
-        parse_job_line, parse_printer_line, queue_from_outputs, queue_printer_names,
-        send_job_to_front, try_restore_job_list_trust,
+        ApplyResult, CommandResult, CupsSignal, Job, JobListTrust, JobTrustRestoreInputs, Queue,
+        apply_bootstrap_status, device_identities, parse_alerts_line, parse_destination_list,
+        parse_device_uri_map, parse_job_line, parse_printer_line, queue_from_outputs,
+        queue_printer_names, send_job_to_front, try_restore_job_list_trust,
     };
     use crate::status::{
         ICON_IDLE, ICON_PRINTING, JOB_STATE_CANCELED, JOB_STATE_PROCESSING, PRINTER_STATE_IDLE,
@@ -1420,11 +1493,141 @@ printer Office_Laser is idle.  enabled since Tue Nov 10 10:00:00 2026
             Tooltip::JobsUnavailable
         );
 
-        try_restore_job_list_trust(&mut queue, true);
+        try_restore_job_list_trust(
+            &mut queue,
+            &JobTrustRestoreInputs {
+                jobs: Some(String::new()),
+                printers: Some(String::new()),
+            },
+        );
 
         assert_eq!(queue.job_list_trust, JobListTrust::Full);
         let status = panel_status(&panel_inputs(&queue), false);
         assert_ne!(status.tooltip, Tooltip::JobsUnavailable);
+    }
+
+    #[test]
+    fn restore_with_jobs_present_merges_them() {
+        let destinations = "Office_Laser\n";
+        let printers = "\
+printer Office_Laser is idle.  enabled since Tue Nov 10 10:00:00 2026
+";
+        let mut queue = queue_from_outputs(destinations, printers, "", "");
+        apply_bootstrap_status(
+            &mut queue,
+            &CommandResult::Ok(destinations.to_string()),
+            &CommandResult::Ok(printers.to_string()),
+            &CommandResult::Failed("lpstat -o failed".to_string()),
+        );
+        assert_eq!(queue.job_list_trust, JobListTrust::Degraded);
+        assert!(queue.printers["Office_Laser"].jobs.is_empty());
+
+        let jobs = "\
+Office_Laser-4          daniel            2048   Tue Nov 10 11:00:00 2026
+";
+        try_restore_job_list_trust(
+            &mut queue,
+            &JobTrustRestoreInputs {
+                jobs: Some(jobs.to_string()),
+                printers: None,
+            },
+        );
+
+        assert_eq!(queue.job_list_trust, JobListTrust::Full);
+        assert_eq!(queue.printers["Office_Laser"].jobs.len(), 1);
+        assert!(queue.printers["Office_Laser"].jobs.contains_key(&4));
+        let status = panel_status(&panel_inputs(&queue), false);
+        assert_eq!(status.job_count, 1);
+        assert_ne!(status.tooltip, Tooltip::JobsUnavailable);
+    }
+
+    #[test]
+    fn restore_with_lpstat_failing_keeps_degraded() {
+        let destinations = "Office_Laser\n";
+        let printers = "\
+printer Office_Laser is idle.  enabled since Tue Nov 10 10:00:00 2026
+";
+        let mut queue = queue_from_outputs(destinations, printers, "", "");
+        apply_bootstrap_status(
+            &mut queue,
+            &CommandResult::Ok(destinations.to_string()),
+            &CommandResult::Ok(printers.to_string()),
+            &CommandResult::Failed("lpstat -o failed".to_string()),
+        );
+        try_restore_job_list_trust(
+            &mut queue,
+            &JobTrustRestoreInputs {
+                jobs: None,
+                printers: None,
+            },
+        );
+        assert_eq!(queue.job_list_trust, JobListTrust::Degraded);
+    }
+
+    #[test]
+    fn restore_merge_does_not_duplicate_existing_jobs() {
+        let destinations = "Office_Laser\n";
+        let printers = "\
+printer Office_Laser is idle.  enabled since Tue Nov 10 10:00:00 2026
+";
+        let mut queue = queue_from_outputs(destinations, printers, "", "");
+        queue.job_list_trust = JobListTrust::Degraded;
+        queue.handle_signal(CupsSignal::JobUpsert {
+            printer: "Office_Laser".to_string(),
+            printer_uri: String::new(),
+            printer_state: PRINTER_STATE_IDLE,
+            printer_reasons: "none".to_string(),
+            accepting: true,
+            job_id: 4,
+            job_state: 3,
+            job_name: "notes.pdf".to_string(),
+        });
+        assert_eq!(queue.printers["Office_Laser"].jobs.len(), 1);
+
+        let jobs = "\
+Office_Laser-4          daniel            2048   Tue Nov 10 11:00:00 2026
+";
+        try_restore_job_list_trust(
+            &mut queue,
+            &JobTrustRestoreInputs {
+                jobs: Some(jobs.to_string()),
+                printers: None,
+            },
+        );
+
+        assert_eq!(queue.job_list_trust, JobListTrust::Full);
+        assert_eq!(queue.printers["Office_Laser"].jobs.len(), 1);
+        let job = &queue.printers["Office_Laser"].jobs[&4];
+        assert_eq!(job.name, "notes.pdf");
+        assert_eq!(job.state, 3);
+    }
+
+    #[test]
+    fn restore_promotes_printing_job_from_printer_lpstat() {
+        let destinations = "Office_Laser\n";
+        let printers = "\
+printer Office_Laser is idle.  enabled since Tue Nov 10 10:00:00 2026
+";
+        let mut queue = queue_from_outputs(destinations, printers, "", "");
+        queue.job_list_trust = JobListTrust::Degraded;
+        let jobs = "\
+Office_Laser-4          daniel            2048   Tue Nov 10 11:00:00 2026
+";
+        let printers_live = "\
+printer Office_Laser now printing Office_Laser-4. enabled since Tue Nov 10 10:00:00 2026
+";
+        try_restore_job_list_trust(
+            &mut queue,
+            &JobTrustRestoreInputs {
+                jobs: Some(jobs.to_string()),
+                printers: Some(printers_live.to_string()),
+            },
+        );
+        assert_eq!(queue.job_list_trust, JobListTrust::Full);
+        assert_eq!(
+            queue.printers["Office_Laser"].jobs[&4].state,
+            JOB_STATE_PROCESSING
+        );
     }
 
     #[test]
