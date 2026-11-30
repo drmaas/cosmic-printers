@@ -76,7 +76,7 @@ pub enum Message {
     },
     PropertiesOpened,
     RevalidateJobListTrust,
-    JobListTrustProbe(bool),
+    JobListTrustProbe(Option<String>),
 }
 
 impl cosmic::Application for AppModel {
@@ -241,14 +241,14 @@ impl cosmic::Application for AppModel {
                     return Task::none();
                 }
                 return cosmic::task::future(async {
-                    let jobs_available = tokio::task::spawn_blocking(cups::jobs_lpstat_succeeds)
+                    let jobs_output = tokio::task::spawn_blocking(cups::query_jobs_lpstat)
                         .await
-                        .unwrap_or(false);
-                    Message::JobListTrustProbe(jobs_available)
+                        .unwrap_or(None);
+                    Message::JobListTrustProbe(jobs_output)
                 });
             }
-            Message::JobListTrustProbe(jobs_available) => {
-                cups::try_restore_job_list_trust(&mut self.queue, jobs_available);
+            Message::JobListTrustProbe(jobs_output) => {
+                cups::try_restore_job_list_trust(&mut self.queue, jobs_output.as_deref());
             }
             Message::Tools(tools) => self.tools = tools,
             Message::OpenPrinterSettings(printer) => {
