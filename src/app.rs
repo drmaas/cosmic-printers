@@ -194,14 +194,12 @@ impl cosmic::Application for AppModel {
         if self.popup != Some(id) {
             return widget::text("").into();
         }
-        // `popup_container` uses `theme.transparent` for its panel palette on each draw.
-        let _ = popup_presentation(cosmic::theme::active().transparent);
         let content = if let Some(pending) = &self.pending {
             self.confirm_dialog(pending)
         } else {
             self.popup_list(id)
         };
-        self.core.applet.popup_container(content).into()
+        finish_popup_window(content, |inner| self.core.applet.popup_container(inner).into())
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
@@ -741,24 +739,18 @@ fn confirm(pending: Pending) -> Option<CancelAllOutcome> {
     }
 }
 
-/// Background and blur behavior for the applet popup, aligned with stock COSMIC applets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PopupPresentation {
-    /// When true, use the theme's transparent (frosted) background palette.
-    transparent_palette: bool,
-}
-
 /// Live Wayland surface overrides for the popup. Leaves blur unset so libcosmic enables
 /// compositor blur when COSMIC applet transparency is on (same as network/audio applets).
 fn popup_live_settings() -> LiveSettings {
     LiveSettings::default()
 }
 
-/// Maps libcosmic's live `Theme::transparent` flag to the palette `popup_container` uses.
-fn popup_presentation(theme_transparent: bool) -> PopupPresentation {
-    PopupPresentation {
-        transparent_palette: theme_transparent,
-    }
+/// Popup window shell: inner content is passed straight to `popup_container` with no extra layer.
+fn finish_popup_window<'a>(
+    content: Element<'a, Message>,
+    popup_container: impl FnOnce(Element<'a, Message>) -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    popup_container(content)
 }
 
 fn action_button<'a>(
@@ -855,11 +847,12 @@ mod tests {
 
     use crate::fl;
     use crate::i18n;
+    use cosmic::widget;
 
     use super::{
-        CancelAllOutcome, Pending, PopupPresentation, cancel_all_jobs, cancel_all_report_lines,
-        clear_pending_on_popup_closed, job_trust_probe_apply_allowed, popup_live_settings,
-        popup_presentation,
+        CancelAllOutcome, Pending, cancel_all_jobs, cancel_all_report_lines,
+        clear_pending_on_popup_closed, finish_popup_window, job_trust_probe_apply_allowed,
+        popup_live_settings,
     };
 
     static INIT_I18N: Once = Once::new();
@@ -869,20 +862,21 @@ mod tests {
     }
 
     #[test]
-    fn popup_presentation_follows_theme_transparency() {
-        assert_eq!(
-            popup_presentation(true),
-            PopupPresentation {
-                transparent_palette: true,
-            }
-        );
-        assert_eq!(
-            popup_presentation(false),
-            PopupPresentation {
-                transparent_palette: false,
-            }
-        );
+    fn popup_live_settings_leaves_blur_unset() {
         assert_eq!(popup_live_settings().blur, None);
+    }
+
+    #[test]
+    fn popup_window_passes_content_directly_to_popup_container() {
+        use std::cell::Cell;
+
+        let wraps = Cell::new(0);
+        let content = widget::text("job list").into();
+        let _ = finish_popup_window(content, |inner| {
+            wraps.set(wraps.get() + 1);
+            inner
+        });
+        assert_eq!(wraps.get(), 1);
     }
 
     #[test]
