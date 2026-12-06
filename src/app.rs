@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use cosmic::iced::platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup};
+use cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup;
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Length, Limits, Subscription, Task};
 use cosmic::prelude::*;
+use cosmic::surface::action::{self, LiveSettings};
 use cosmic::widget;
 use futures::SinkExt;
 
@@ -198,7 +199,10 @@ impl cosmic::Application for AppModel {
         } else {
             self.popup_list(id)
         };
-        self.core.applet.popup_container(content).into()
+        self.core
+            .applet
+            .popup_container(opaque_popup_panel(content))
+            .into()
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
@@ -393,18 +397,28 @@ impl AppModel {
         let Some(parent) = self.core.main_window_id() else {
             return Task::none();
         };
-        let id = Id::unique();
-        self.popup = Some(id);
-        let mut settings = self
-            .core
-            .applet
-            .get_popup_settings(parent, id, None, None, None);
-        settings.positioner.size_limits = Limits::NONE
-            .min_width(300.0)
-            .max_width(372.0)
-            .min_height(1.0)
-            .max_height(1080.0);
-        Task::batch([get_popup(settings), self.probe_job_list_trust()])
+        let open_popup = cosmic::surface::surface_task(action::app_popup(
+            |_| LiveSettings {
+                blur: Some(false),
+                ..LiveSettings::default()
+            },
+            move |app: &mut Self| {
+                let id = Id::unique();
+                app.popup = Some(id);
+                let mut settings = app
+                    .core
+                    .applet
+                    .get_popup_settings(parent, id, None, None, None);
+                settings.positioner.size_limits = Limits::NONE
+                    .min_width(300.0)
+                    .max_width(372.0)
+                    .min_height(1.0)
+                    .max_height(1080.0);
+                settings
+            },
+            None,
+        ));
+        Task::batch([open_popup, self.probe_job_list_trust()])
     }
 
     fn probe_job_list_trust(&mut self) -> Task<cosmic::Action<Message>> {
@@ -729,6 +743,29 @@ fn confirm(pending: Pending) -> Option<CancelAllOutcome> {
         }
         Pending::FailureReport { .. } => None,
     }
+}
+
+fn opaque_popup_panel(content: Element<'_, Message>) -> Element<'_, Message> {
+    widget::container(content)
+        .width(Length::Fill)
+        .class(cosmic::theme::Container::custom(|theme| {
+            let cosmic = theme.cosmic();
+            let surface = cosmic.background(false);
+            let corners = cosmic.corner_radii;
+            widget::container::Style {
+                text_color: Some(surface.on.into()),
+                background: Some(cosmic::iced::Color::from(surface.base).into()),
+                border: cosmic::iced::Border {
+                    radius: corners.radius_m.into(),
+                    width: 1.0,
+                    color: surface.divider.into(),
+                },
+                icon_color: Some(surface.on.into()),
+                snap: true,
+                ..Default::default()
+            }
+        }))
+        .into()
 }
 
 fn action_button<'a>(
