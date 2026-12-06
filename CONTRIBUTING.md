@@ -18,7 +18,7 @@ Thanks for looking at the printer applet. Issues and pull requests are welcome.
 
 The Arch package is the only release artifact. Do not add deb, rpm, Nix, or Flatpak packaging unless that is an explicit project decision.
 
-From a clean `main` that matches `origin/main`, run the release script. It bumps `Cargo.toml`, `arch/PKGBUILD` (`pkgver`, `pkgrel=1`), and `Cargo.lock`, runs `just check` and `just test`, commits, pushes `main`, pushes the `v*` tag, and watches the Arch release workflow:
+From a clean `main` that matches `origin/main`, run the release script. It bumps `Cargo.toml`, `arch/PKGBUILD` (`pkgver`, `pkgrel=1`), and `Cargo.lock`, runs `just check` and `just test`, commits, pushes a `release/X.Y.Z` branch, opens a release pull request, waits for its checks, squash-merges it, then pushes the `v*` tag and watches the Arch release workflow:
 
 ```bash
 scripts/release.sh minor          # or major, patch, or vX.Y.Z

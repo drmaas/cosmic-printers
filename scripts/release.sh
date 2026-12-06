@@ -1,8 +1,12 @@
 #!/bin/sh
-# Release cosmic-printers: bump versions, commit, push main, push a v* tag.
+# Release cosmic-printers: bump versions, open a release PR, merge it after
+# checks pass, then tag the merge commit.
 #
 # Usage:
 #   scripts/release.sh [--dry-run] [--yes] [--skip-check] <major|minor|patch|X.Y.Z|vX.Y.Z>
+#
+# Branch protection on main requires a pull request. The script pushes
+# release/X.Y.Z, waits for the PR checks, squash-merges, then pushes vX.Y.Z.
 #
 # Three values must match after the bump (see scripts/check-version.sh):
 #   - git tag vX.Y.Z
@@ -117,17 +121,20 @@ if [ "$next" = "$current" ]; then
 fi
 
 tag="v${next}"
+branch="release/${next}"
+pr_title="chore(release): ${next}"
 
 echo "Release plan:"
 echo "  current: $current"
 echo "  next:    $next ($tag)"
+echo "  branch:  $branch"
+echo "  pr:      $pr_title (squash merge after CI)"
 echo "  bump:    $cargo_toml, $pkgbuild (pkgrel=1), Cargo.lock"
-echo "  commit:  chore(release): $next"
-echo "  push:    origin/main and $tag"
+echo "  tag:     $tag on the merged main commit"
 if [ "$skip_check" -eq 1 ]; then
-    echo "  check:   skipped"
+    echo "  check:   skipped locally; PR checks still run"
 else
-    echo "  check:   just check && just test"
+    echo "  check:   just check && just test, then PR checks"
 fi
 
 if [ "$dry_run" -eq 1 ]; then
@@ -135,8 +142,10 @@ if [ "$dry_run" -eq 1 ]; then
     exit 0
 fi
 
-branch=$(git branch --show-current)
-[ "$branch" = "main" ] || die "must be on main (on $branch)"
+gh auth status >/dev/null 2>&1 || die "gh is not authenticated"
+
+current_branch=$(git branch --show-current)
+[ "$current_branch" = "main" ] || die "must be on main (on $current_branch)"
 
 if [ -n "$(git status --porcelain)" ]; then
     die "working tree is not clean"
@@ -156,6 +165,17 @@ if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; the
     die "remote tag already exists: $tag"
 fi
 
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+    die "local branch already exists: $branch"
+fi
+
+if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; then
+    die "remote branch already exists: $branch"
+fi
+
+existing_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+[ -z "$existing_pr" ] || die "open pull request already exists: #$existing_pr"
+
 if [ "$assume_yes" -ne 1 ]; then
     printf "Proceed? [y/N] "
     read -r answer
@@ -164,6 +184,8 @@ if [ "$assume_yes" -ne 1 ]; then
         *) die "aborted" ;;
     esac
 fi
+
+git switch -c "$branch"
 
 # Replace only the package version line (first ^version = in the crate manifest).
 awk -v ver="$next" '
@@ -198,7 +220,78 @@ git commit -m "chore(release): ${next}"
 
 scripts/check-version.sh "$tag"
 
-git push origin main
+git push -u origin "$branch"
+
+pr_body=$(cat <<EOF
+Bump Cargo.toml, Cargo.lock, and arch/PKGBUILD to ${next}.
+
+Merging this PR lets \`scripts/release.sh\` tag the merge commit and publish the Arch package.
+EOF
+)
+
+pr_output=$(gh pr create \
+    --base main \
+    --head "$branch" \
+    --title "$pr_title" \
+    --body "$pr_body") || die "could not create pull request for $branch"
+pr_url=$(printf '%s\n' "$pr_output" | tail -n 1)
+pr=${pr_url##*/}
+case "$pr" in
+    ''|*[!0-9]*) die "could not read pull request number from: $pr_url" ;;
+esac
+echo "Opened pull request #$pr: $pr_url"
+
+# Wait for the CI workflow itself, not just the first check in the rollup.
+# Otherwise a fast external check could finish before CI registers.
+echo "Waiting for CI..."
+i=0
+ci_run=
+while [ "$i" -lt 60 ]; do
+    ci_run=$(gh run list --workflow=ci.yml --branch "$branch" --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+    if [ -n "$ci_run" ]; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 2
+done
+[ -n "$ci_run" ] || die "no CI run found for $branch"
+if ! gh run watch "$ci_run" --exit-status; then
+    die "CI failed for $branch; fix the branch and merge or close pull request #$pr before retrying"
+fi
+
+# The checks API can lag behind the workflow run. Wait for at least one check
+# before asking gh to watch the full rollup.
+i=0
+check_count=0
+while [ "$i" -lt 60 ]; do
+    check_count=$(gh pr view "$pr" --json statusCheckRollup --jq '.statusCheckRollup | length' 2>/dev/null || echo 0)
+    [ "$check_count" -gt 0 ] && break
+    i=$((i + 1))
+    sleep 2
+done
+[ "$check_count" -gt 0 ] || die "no checks reported for pull request #$pr"
+
+if ! gh pr checks "$pr" --watch --fail-fast; then
+    die "pull request #$pr checks failed; fix the branch and merge or close the PR before retrying"
+fi
+
+gh pr merge "$pr" --squash || die "could not merge pull request #$pr"
+
+git fetch origin main
+git switch main
+git pull --ff-only origin main
+
+scripts/check-version.sh "$tag"
+
+# The squash merge replaced the release commit, so delete the local branch
+# with -D after switching away from it.
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+    git branch -D "$branch"
+fi
+if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; then
+    git push origin --delete "$branch"
+fi
+
 git tag -a "$tag" -m "$tag"
 git push origin "$tag"
 
