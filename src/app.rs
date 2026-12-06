@@ -199,7 +199,9 @@ impl cosmic::Application for AppModel {
         } else {
             self.popup_list(id)
         };
-        finish_popup_window(content, |inner| self.core.applet.popup_container(inner).into())
+        finish_popup_window(content, |inner| {
+            self.core.applet.popup_container(inner).into()
+        })
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
