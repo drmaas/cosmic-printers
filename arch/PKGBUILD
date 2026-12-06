@@ -18,7 +18,7 @@
 # release tag.
 
 pkgname=cosmic-printers
-pkgver=0.1.5
+pkgver=0.1.6
 pkgrel=1
 pkgdesc='Printer queue applet for the COSMIC desktop'
 arch=('x86_64')
