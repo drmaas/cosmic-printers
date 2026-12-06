@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use cosmic::iced::platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup};
+use cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup;
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Length, Limits, Subscription, Task};
 use cosmic::prelude::*;
+use cosmic::surface::action::{self, LiveSettings};
 use cosmic::widget;
 use futures::SinkExt;
 
@@ -193,6 +194,8 @@ impl cosmic::Application for AppModel {
         if self.popup != Some(id) {
             return widget::text("").into();
         }
+        // `popup_container` uses `theme.transparent` for its panel palette on each draw.
+        let _ = popup_presentation(cosmic::theme::active().transparent);
         let content = if let Some(pending) = &self.pending {
             self.confirm_dialog(pending)
         } else {
@@ -393,18 +396,25 @@ impl AppModel {
         let Some(parent) = self.core.main_window_id() else {
             return Task::none();
         };
-        let id = Id::unique();
-        self.popup = Some(id);
-        let mut settings = self
-            .core
-            .applet
-            .get_popup_settings(parent, id, None, None, None);
-        settings.positioner.size_limits = Limits::NONE
-            .min_width(300.0)
-            .max_width(372.0)
-            .min_height(1.0)
-            .max_height(1080.0);
-        Task::batch([get_popup(settings), self.probe_job_list_trust()])
+        let open_popup = cosmic::surface::surface_task(action::app_popup(
+            |_| popup_live_settings(),
+            move |app: &mut Self| {
+                let id = Id::unique();
+                app.popup = Some(id);
+                let mut settings = app
+                    .core
+                    .applet
+                    .get_popup_settings(parent, id, None, None, None);
+                settings.positioner.size_limits = Limits::NONE
+                    .min_width(300.0)
+                    .max_width(372.0)
+                    .min_height(1.0)
+                    .max_height(1080.0);
+                settings
+            },
+            None,
+        ));
+        Task::batch([open_popup, self.probe_job_list_trust()])
     }
 
     fn probe_job_list_trust(&mut self) -> Task<cosmic::Action<Message>> {
@@ -731,6 +741,26 @@ fn confirm(pending: Pending) -> Option<CancelAllOutcome> {
     }
 }
 
+/// Background and blur behavior for the applet popup, aligned with stock COSMIC applets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PopupPresentation {
+    /// When true, use the theme's transparent (frosted) background palette.
+    transparent_palette: bool,
+}
+
+/// Live Wayland surface overrides for the popup. Leaves blur unset so libcosmic enables
+/// compositor blur when COSMIC applet transparency is on (same as network/audio applets).
+fn popup_live_settings() -> LiveSettings {
+    LiveSettings::default()
+}
+
+/// Maps libcosmic's live `Theme::transparent` flag to the palette `popup_container` uses.
+fn popup_presentation(theme_transparent: bool) -> PopupPresentation {
+    PopupPresentation {
+        transparent_palette: theme_transparent,
+    }
+}
+
 fn action_button<'a>(
     icon_name: &'a str,
     tooltip: impl Into<std::borrow::Cow<'a, str>>,
@@ -827,14 +857,32 @@ mod tests {
     use crate::i18n;
 
     use super::{
-        CancelAllOutcome, Pending, cancel_all_jobs, cancel_all_report_lines,
-        clear_pending_on_popup_closed, job_trust_probe_apply_allowed,
+        CancelAllOutcome, Pending, PopupPresentation, cancel_all_jobs, cancel_all_report_lines,
+        clear_pending_on_popup_closed, job_trust_probe_apply_allowed, popup_live_settings,
+        popup_presentation,
     };
 
     static INIT_I18N: Once = Once::new();
 
     fn init_i18n() {
         INIT_I18N.call_once(|| i18n::init(&[]));
+    }
+
+    #[test]
+    fn popup_presentation_follows_theme_transparency() {
+        assert_eq!(
+            popup_presentation(true),
+            PopupPresentation {
+                transparent_palette: true,
+            }
+        );
+        assert_eq!(
+            popup_presentation(false),
+            PopupPresentation {
+                transparent_palette: false,
+            }
+        );
+        assert_eq!(popup_live_settings().blur, None);
     }
 
     #[test]
