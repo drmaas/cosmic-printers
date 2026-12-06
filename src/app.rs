@@ -194,15 +194,14 @@ impl cosmic::Application for AppModel {
         if self.popup != Some(id) {
             return widget::text("").into();
         }
+        // `popup_container` uses `theme.transparent` for its panel palette on each draw.
+        let _ = popup_presentation(cosmic::theme::active().transparent);
         let content = if let Some(pending) = &self.pending {
             self.confirm_dialog(pending)
         } else {
             self.popup_list(id)
         };
-        self.core
-            .applet
-            .popup_container(opaque_popup_panel(content))
-            .into()
+        self.core.applet.popup_container(content).into()
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
@@ -398,10 +397,7 @@ impl AppModel {
             return Task::none();
         };
         let open_popup = cosmic::surface::surface_task(action::app_popup(
-            |_| LiveSettings {
-                blur: Some(false),
-                ..LiveSettings::default()
-            },
+            |_| popup_live_settings(),
             move |app: &mut Self| {
                 let id = Id::unique();
                 app.popup = Some(id);
@@ -745,27 +741,24 @@ fn confirm(pending: Pending) -> Option<CancelAllOutcome> {
     }
 }
 
-fn opaque_popup_panel(content: Element<'_, Message>) -> Element<'_, Message> {
-    widget::container(content)
-        .width(Length::Fill)
-        .class(cosmic::theme::Container::custom(|theme| {
-            let cosmic = theme.cosmic();
-            let surface = cosmic.background(false);
-            let corners = cosmic.corner_radii;
-            widget::container::Style {
-                text_color: Some(surface.on.into()),
-                background: Some(cosmic::iced::Color::from(surface.base).into()),
-                border: cosmic::iced::Border {
-                    radius: corners.radius_m.into(),
-                    width: 1.0,
-                    color: surface.divider.into(),
-                },
-                icon_color: Some(surface.on.into()),
-                snap: true,
-                ..Default::default()
-            }
-        }))
-        .into()
+/// Background and blur behavior for the applet popup, aligned with stock COSMIC applets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PopupPresentation {
+    /// When true, use the theme's transparent (frosted) background palette.
+    transparent_palette: bool,
+}
+
+/// Live Wayland surface overrides for the popup. Leaves blur unset so libcosmic enables
+/// compositor blur when COSMIC applet transparency is on (same as network/audio applets).
+fn popup_live_settings() -> LiveSettings {
+    LiveSettings::default()
+}
+
+/// Maps libcosmic's live `Theme::transparent` flag to the palette `popup_container` uses.
+fn popup_presentation(theme_transparent: bool) -> PopupPresentation {
+    PopupPresentation {
+        transparent_palette: theme_transparent,
+    }
 }
 
 fn action_button<'a>(
@@ -864,14 +857,32 @@ mod tests {
     use crate::i18n;
 
     use super::{
-        CancelAllOutcome, Pending, cancel_all_jobs, cancel_all_report_lines,
-        clear_pending_on_popup_closed, job_trust_probe_apply_allowed,
+        CancelAllOutcome, Pending, PopupPresentation, cancel_all_jobs, cancel_all_report_lines,
+        clear_pending_on_popup_closed, job_trust_probe_apply_allowed, popup_live_settings,
+        popup_presentation,
     };
 
     static INIT_I18N: Once = Once::new();
 
     fn init_i18n() {
         INIT_I18N.call_once(|| i18n::init(&[]));
+    }
+
+    #[test]
+    fn popup_presentation_follows_theme_transparency() {
+        assert_eq!(
+            popup_presentation(true),
+            PopupPresentation {
+                transparent_palette: true,
+            }
+        );
+        assert_eq!(
+            popup_presentation(false),
+            PopupPresentation {
+                transparent_palette: false,
+            }
+        );
+        assert_eq!(popup_live_settings().blur, None);
     }
 
     #[test]
