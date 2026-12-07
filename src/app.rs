@@ -194,8 +194,6 @@ impl cosmic::Application for AppModel {
         if self.popup != Some(id) {
             return widget::text("").into();
         }
-        // `popup_container` uses `theme.transparent` for its panel palette on each draw.
-        let _ = popup_presentation(cosmic::theme::active().transparent);
         let content = if let Some(pending) = &self.pending {
             self.confirm_dialog(pending)
         } else {
@@ -741,24 +739,10 @@ fn confirm(pending: Pending) -> Option<CancelAllOutcome> {
     }
 }
 
-/// Background and blur behavior for the applet popup, aligned with stock COSMIC applets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PopupPresentation {
-    /// When true, use the theme's transparent (frosted) background palette.
-    transparent_palette: bool,
-}
-
 /// Live Wayland surface overrides for the popup. Leaves blur unset so libcosmic enables
 /// compositor blur when COSMIC applet transparency is on (same as network/audio applets).
 fn popup_live_settings() -> LiveSettings {
     LiveSettings::default()
-}
-
-/// Maps libcosmic's live `Theme::transparent` flag to the palette `popup_container` uses.
-fn popup_presentation(theme_transparent: bool) -> PopupPresentation {
-    PopupPresentation {
-        transparent_palette: theme_transparent,
-    }
 }
 
 fn action_button<'a>(
@@ -857,9 +841,8 @@ mod tests {
     use crate::i18n;
 
     use super::{
-        CancelAllOutcome, Pending, PopupPresentation, cancel_all_jobs, cancel_all_report_lines,
+        CancelAllOutcome, Pending, cancel_all_jobs, cancel_all_report_lines,
         clear_pending_on_popup_closed, job_trust_probe_apply_allowed, popup_live_settings,
-        popup_presentation,
     };
 
     static INIT_I18N: Once = Once::new();
@@ -869,19 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn popup_presentation_follows_theme_transparency() {
-        assert_eq!(
-            popup_presentation(true),
-            PopupPresentation {
-                transparent_palette: true,
-            }
-        );
-        assert_eq!(
-            popup_presentation(false),
-            PopupPresentation {
-                transparent_palette: false,
-            }
-        );
+    fn popup_live_settings_leaves_blur_unset() {
         assert_eq!(popup_live_settings().blur, None);
     }
 
