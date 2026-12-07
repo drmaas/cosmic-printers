@@ -65,6 +65,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: scripts/check-version.sh "$GITHUB_REF_NAME"
 
+      - name: Require green CI on the release commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/wait-for-ci.sh "$GITHUB_SHA"
+
       - name: Build the package
         run: |
           set -euo pipefail
@@ -81,10 +87,15 @@ jobs:
             -o arch/"cosmic-printers-$pkgver.tar.gz" HEAD
           chown -R builder arch
 
+          nocheck_flag=
+          if [ "${{ github.ref_type }}" != 'tag' ]; then
+            nocheck_flag=--nocheck
+          fi
+
           su builder -c "
             export CARGO_HOME='$CARGO_HOME'
             export CARGO_TARGET_DIR='$CARGO_TARGET_DIR'
-            cd arch && makepkg --noconfirm --nocheck
+            cd arch && makepkg --noconfirm ${nocheck_flag}
           "
           mkdir -p dist
           cp arch/*.pkg.tar.zst dist/

@@ -283,6 +283,10 @@ git pull --ff-only origin main
 
 scripts/check-version.sh "$tag"
 
+merge_sha=$(git rev-parse HEAD)
+echo "Waiting for CI on main ($merge_sha) before tagging..."
+scripts/wait-for-ci.sh "$merge_sha"
+
 # The squash merge replaced the release commit, so delete the local branch
 # with -D after switching away from it.
 if git show-ref --verify --quiet "refs/heads/$branch"; then
