@@ -199,9 +199,7 @@ impl cosmic::Application for AppModel {
         } else {
             self.popup_list(id)
         };
-        finish_popup_window(content, |inner| {
-            self.core.applet.popup_container(inner).into()
-        })
+        self.core.applet.popup_container(content).into()
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {
@@ -747,14 +745,6 @@ fn popup_live_settings() -> LiveSettings {
     LiveSettings::default()
 }
 
-/// Popup window shell: inner content is passed straight to `popup_container` with no extra layer.
-fn finish_popup_window<'a>(
-    content: Element<'a, Message>,
-    popup_container: impl FnOnce(Element<'a, Message>) -> Element<'a, Message>,
-) -> Element<'a, Message> {
-    popup_container(content)
-}
-
 fn action_button<'a>(
     icon_name: &'a str,
     tooltip: impl Into<std::borrow::Cow<'a, str>>,
@@ -849,12 +839,10 @@ mod tests {
 
     use crate::fl;
     use crate::i18n;
-    use cosmic::widget;
 
     use super::{
         CancelAllOutcome, Pending, cancel_all_jobs, cancel_all_report_lines,
-        clear_pending_on_popup_closed, finish_popup_window, job_trust_probe_apply_allowed,
-        popup_live_settings,
+        clear_pending_on_popup_closed, job_trust_probe_apply_allowed, popup_live_settings,
     };
 
     static INIT_I18N: Once = Once::new();
@@ -866,19 +854,6 @@ mod tests {
     #[test]
     fn popup_live_settings_leaves_blur_unset() {
         assert_eq!(popup_live_settings().blur, None);
-    }
-
-    #[test]
-    fn popup_window_passes_content_directly_to_popup_container() {
-        use std::cell::Cell;
-
-        let wraps = Cell::new(0);
-        let content = widget::text("job list").into();
-        let _ = finish_popup_window(content, |inner| {
-            wraps.set(wraps.get() + 1);
-            inner
-        });
-        assert_eq!(wraps.get(), 1);
     }
 
     #[test]
