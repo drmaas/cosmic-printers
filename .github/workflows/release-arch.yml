@@ -20,6 +20,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 env:
   CARGO_CACHE_ROOT: ${{ github.workspace }}/.cargo-cache

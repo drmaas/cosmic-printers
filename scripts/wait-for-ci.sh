@@ -22,12 +22,17 @@ max_attempts=120
 attempt=0
 
 while [ "$attempt" -lt "$max_attempts" ]; do
-    fields=$(
+    gh_err=$(mktemp)
+    if ! fields=$(
         gh run list --workflow=ci.yml --commit="$sha" --limit 1 \
             --json databaseId,status,conclusion \
-            --jq '"\(.[0].databaseId // "") \(.[0].status // "") \(.[0].conclusion // "")"' 2>/dev/null \
-            || true
-    )
+            --jq '"\(.[0].databaseId // "") \(.[0].status // "") \(.[0].conclusion // "")"' 2>"$gh_err"
+    ); then
+        cat "$gh_err" >&2
+        rm -f "$gh_err"
+        exit 1
+    fi
+    rm -f "$gh_err"
   # shellcheck disable=SC2086
     set -- $fields
     run_id=${1:-}
