@@ -43,7 +43,11 @@ EOF
 echo 'gh: HTTP 403: Resource not accessible' >&2
 exit 1
 EOF
-    chmod +x "$dir/gh-success" "$dir/gh-fail"
+    cat >"$dir/gh-ci-fail" <<'EOF'
+#!/bin/sh
+printf '%s\n' '7 completed failure'
+EOF
+    chmod +x "$dir/gh-success" "$dir/gh-fail" "$dir/gh-ci-fail"
     ln -sf gh-success "$dir/gh"
 }
 
@@ -67,6 +71,16 @@ status=0
 out=$(env PATH="$fail_bin:$PATH" "$script" deadbeef 2>&1) || status=$?
 assert_eq "gh failure exit 1" "1" "$status"
 assert_contains "gh failure stderr" "HTTP 403" "$out"
+
+# --- completed failure exits 1 ---
+ci_fail_bin="$tmpdir/cifailbin"
+mkdir -p "$ci_fail_bin"
+cp "$bin_dir/gh-ci-fail" "$ci_fail_bin/gh"
+chmod +x "$ci_fail_bin/gh"
+status=0
+out=$(env PATH="$ci_fail_bin:$PATH" "$script" badc0de 2>&1) || status=$?
+assert_eq "ci failure exit 1" "1" "$status"
+assert_contains "ci failure message" "did not succeed" "$out"
 
 # --- completed success exits 0 ---
 status=0

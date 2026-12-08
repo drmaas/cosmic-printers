@@ -21,10 +21,18 @@ command -v gh >/dev/null 2>&1 || {
 max_attempts=120
 attempt=0
 
+gh_run_list() {
+    if [ -n "${GH_REPO:-}" ]; then
+        gh run list --repo "$GH_REPO" "$@"
+    else
+        gh run list "$@"
+    fi
+}
+
 while [ "$attempt" -lt "$max_attempts" ]; do
     gh_err=$(mktemp)
     if ! fields=$(
-        gh run list --workflow=ci.yml --commit="$sha" --limit 1 \
+        gh_run_list --workflow=ci.yml --commit="$sha" --limit 1 \
             --json databaseId,status,conclusion \
             --jq '"\(.[0].databaseId // "") \(.[0].status // "") \(.[0].conclusion // "")"' 2>"$gh_err"
     ); then

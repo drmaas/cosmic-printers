@@ -70,6 +70,7 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: scripts/wait-for-ci.sh "$GITHUB_SHA"
 
       - name: Build the package
