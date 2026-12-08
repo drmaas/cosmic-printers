@@ -283,14 +283,19 @@ git pull --ff-only origin main
 
 scripts/check-version.sh "$tag"
 
-# The squash merge replaced the release commit, so delete the local branch
-# with -D after switching away from it.
+merge_sha=$(git rev-parse HEAD)
+
+# Delete the release branch before waiting on CI so a failed wait does not
+# leave refs/heads/release/* on the remote under set -e.
 if git show-ref --verify --quiet "refs/heads/$branch"; then
     git branch -D "$branch"
 fi
 if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; then
     git push origin --delete "$branch"
 fi
+
+echo "Waiting for CI on main ($merge_sha) before tagging..."
+scripts/wait-for-ci.sh "$merge_sha"
 
 git tag -a "$tag" -m "$tag"
 git push origin "$tag"
